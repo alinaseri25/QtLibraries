@@ -118,6 +118,34 @@ TuyaDevicesClient::TuyaDevicesClient(QObject *parent) : QObject(parent)
 
 TuyaDevicesClient::~TuyaDevicesClient() = default;
 
+bool TuyaDevicesClient::setProxyConfiguration(bool enabled, const QString &type,
+                                              const QString &host, int port,
+                                              const QString &username,
+                                              const QString &password)
+{
+    if (!enabled) {
+        network_.setProxy(QNetworkProxy::NoProxy);
+        return true;
+    }
+
+    const QString normalizedType = type.trimmed().toLower();
+    const QString normalizedHost = host.trimmed();
+    if (normalizedHost.isEmpty() || port < 1 || port > 65535)
+        return false;
+
+    QNetworkProxy::ProxyType proxyType;
+    if (normalizedType == QStringLiteral("http"))
+        proxyType = QNetworkProxy::HttpProxy;
+    else if (normalizedType == QStringLiteral("socks5"))
+        proxyType = QNetworkProxy::Socks5Proxy;
+    else
+        return false;
+
+    network_.setProxy(QNetworkProxy(proxyType, normalizedHost,
+                                    static_cast<quint16>(port), username, password));
+    return true;
+}
+
 void TuyaDevicesClient::start(const QString &clientId, const QString &userCode,
                               const QString &schema, const QString &qrScheme)
 {
@@ -345,33 +373,31 @@ void TuyaDevicesClient::fetchDeviceEnrichment(int deviceIndex)
             if (!ok) { fail(message, code); return; }
             if (specResponse.value(QStringLiteral("success")).toBool())
                 device.insert(QStringLiteral("specifications"), specResponse.value(QStringLiteral("result")));
-            apiRequest("GET", QStringLiteral("/v1.0/m/life/devices/%1/status").arg(id), {}, {},
-                [this, deviceIndex, id, device](bool statusOk, const QJsonObject &statusResponse, const QString &statusMessage, int statusCode) mutable {
-                    if (!statusOk) { fail(statusMessage, statusCode); return; }
-                    if (statusResponse.value(QStringLiteral("success")).toBool())
-                        device.insert(QStringLiteral("local_status_strategy"), statusResponse.value(QStringLiteral("result")));
-                    apiRequest("GET", QStringLiteral("/v1.0/m/life/ha/%1/code/custom-type").arg(id), {}, {},
-                        [this, deviceIndex, device](bool customOk, const QJsonObject &customResponse, const QString &customMessage, int customCode) mutable {
-                            if (!customOk) { fail(customMessage, customCode); return; }
-                            if (customResponse.value(QStringLiteral("success")).toBool())
-                                device.insert(QStringLiteral("custom_type"), customResponse.value(QStringLiteral("result")));
-                            apiRequest("GET", QStringLiteral("/v1.0/m/life/ha/%1/dp-report-types").arg(
-                                            device.value(QStringLiteral("id")).toString()), {}, {},
-                                [this, deviceIndex, device](bool reportOk, const QJsonObject &reportResponse, const QString &reportMessage, int reportCode) mutable {
-                                    if (!reportOk) { fail(reportMessage, reportCode); return; }
-                                    if (reportResponse.value(QStringLiteral("success")).toBool())
-                                        device.insert(QStringLiteral("dp_report_types"), reportResponse.value(QStringLiteral("result")));
-                                    devices_[deviceIndex] = device;
-                                    QJsonObject out;
-                                    out.insert(QStringLiteral("name"), device.value(QStringLiteral("name")));
-                                    out.insert(QStringLiteral("id"), device.value(QStringLiteral("id")));
-                                    out.insert(QStringLiteral("key"), device.value(QStringLiteral("local_key")));
-                                    out.insert(QStringLiteral("ip"), device.value(QStringLiteral("ip")));
-                                    out.insert(QStringLiteral("product_id"), device.value(QStringLiteral("product_id")));
-                                    out.insert(QStringLiteral("raw"), device);
-                                    exportDevices_.append(out);
-                                    fetchDeviceEnrichment(deviceIndex + 1);
-                                });
+            apiRequest("GET", QStringLiteral("/v1.0/m/life/ha/%1/code/custom-type").arg(id), {}, {},
+                [this, deviceIndex, device](bool customOk, const QJsonObject &customResponse, const QString &customMessage, int customCode) mutable {
+                    if (!customOk) { fail(customMessage, customCode); return; }
+                    if (customResponse.value(QStringLiteral("success")).toBool())
+                        device.insert(QStringLiteral("custom_type"), customResponse.value(QStringLiteral("result")));
+                    apiRequest("GET", QStringLiteral("/v1.0/m/life/ha/%1/dp-report-types").arg(
+                                    device.value(QStringLiteral("id")).toString()), {}, {},
+                        [this, deviceIndex, device](bool reportOk, const QJsonObject &reportResponse, const QString &reportMessage, int reportCode) mutable {
+                            if (!reportOk) { fail(reportMessage, reportCode); return; }
+                            if (reportResponse.value(QStringLiteral("success")).toBool())
+                                device.insert(QStringLiteral("dp_report_types"), reportResponse.value(QStringLiteral("result")));
+                            devices_[deviceIndex] = device;
+                            QJsonObject out;
+                            out.insert(QStringLiteral("name"), device.value(QStringLiteral("name")));
+                            out.insert(QStringLiteral("id"), device.value(QStringLiteral("id")));
+                            out.insert(QStringLiteral("key"), device.value(QStringLiteral("local_key")));
+                            // The cloud-side `ip` field is not guaranteed to be the
+                            // device's LAN address. Keep the local endpoint unset;
+                            // it must be discovered on the LAN or entered by the user.
+                            out.insert(QStringLiteral("ip"), QString());
+                            out.insert(QStringLiteral("version"), device.value(QStringLiteral("version")));
+                            out.insert(QStringLiteral("product_id"), device.value(QStringLiteral("product_id")));
+                            out.insert(QStringLiteral("raw"), device);
+                            exportDevices_.append(out);
+                            fetchDeviceEnrichment(deviceIndex + 1);
                         });
                 });
         });

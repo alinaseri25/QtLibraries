@@ -5,8 +5,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Network)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Network)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Network)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Network)
 if(QT_VERSION_MAJOR EQUAL 5 AND Qt5Core_VERSION VERSION_LESS 5.15)
     message(FATAL_ERROR "Qt 5.15 or newer is required")
 endif()
@@ -15,6 +15,10 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(tuya_qt_devices
     TuyaDevicesClient.cpp
     TuyaDevicesClient.h
+    TuyaLocalClient.cpp
+    TuyaLocalClient.h
+    TuyaQrCode.cpp
+    TuyaQrCode.h
 )
 add_library(TuyaQtDevices::tuya_qt_devices ALIAS tuya_qt_devices)
 target_include_directories(tuya_qt_devices PUBLIC
@@ -23,6 +27,7 @@ target_include_directories(tuya_qt_devices PUBLIC
 )
 target_link_libraries(tuya_qt_devices PUBLIC
     Qt${QT_VERSION_MAJOR}::Core
+    Qt${QT_VERSION_MAJOR}::Gui
     Qt${QT_VERSION_MAJOR}::Network
     OpenSSL::Crypto
 )
@@ -34,7 +39,7 @@ install(TARGETS tuya_qt_devices EXPORT TuyaQtDevicesTargets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-install(FILES TuyaDevicesClient.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES TuyaDevicesClient.h TuyaLocalClient.h TuyaQrCode.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT TuyaQtDevicesTargets
     NAMESPACE TuyaQtDevices::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/TuyaQtDevices

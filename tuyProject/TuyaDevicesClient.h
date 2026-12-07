@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QTimer>
 #include <functional>
 
@@ -28,6 +29,14 @@ public:
                            const QString &schema = QStringLiteral("haauthorize"),
                            const QString &qrScheme = QStringLiteral("tuyaSmart"));
     Q_INVOKABLE void cancel();
+
+    // Applies to every request issued by this Tuya client, including QR login,
+    // polling, token refresh and device discovery. Supported types: "http"
+    // (including HTTPS CONNECT) and "socks5". Disabled mode bypasses proxies.
+    bool setProxyConfiguration(bool enabled, const QString &type,
+                               const QString &host, int port,
+                               const QString &username = {},
+                               const QString &password = {});
 
 signals:
     void qrCodeReady(const QString &token, const QString &qrPayload);
