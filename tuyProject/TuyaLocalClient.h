@@ -59,6 +59,7 @@ signals:
 private:
     void pollLearning();
     void pollStatuses();
+    void autoDiscoverMissingIps();
     void requestStatus(const QString &deviceId);
     void publishStatus(const QString &deviceId, const QJsonObject &status);
     void startUdpListener();
@@ -68,6 +69,7 @@ private:
     QHash<QString, Device> devices_;
     QTimer learningTimer_;
     QTimer statusTimer_;
+    QTimer autoDiscoverTimer_;
     QList<QUdpSocket *> udpSockets_;
     QString learningDeviceId_;
     QJsonObject learningBaseline_;
@@ -75,6 +77,7 @@ private:
     QSet<QString> statusInFlight_;
     QHash<QString, qint64> lastStatusRequest_;
     QHash<QString, qint64> statusRetryAfter_;
+    QHash<QString, qint64> lastAutoDiscover_;
     QHash<QString, QJsonObject> latestStatuses_;
     QThreadPool discoveryPool_;
     QString discoveringDeviceId_;

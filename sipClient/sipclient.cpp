@@ -154,8 +154,12 @@ bool SipClient::initEndpoint(int listenPort, bool enableVideo)
         m_endpoint->libCreate();
 
         pj::EpConfig epConfig;
-        epConfig.logConfig.level = 4;
-        epConfig.logConfig.consoleLevel = 4;
+        // PJSUA2 logging is off by default; only fatal errors are reported.
+        // Start the application with FEYZI_SIP_DEBUG=1 to get the full trace.
+        const bool sipDebug = qEnvironmentVariable("FEYZI_SIP_DEBUG").trimmed()
+            == QStringLiteral("1");
+        epConfig.logConfig.level = sipDebug ? 4 : 1;
+        epConfig.logConfig.consoleLevel = sipDebug ? 4 : 1;
         epConfig.uaConfig.mainThreadOnly = false;
 
         m_endpoint->libInit(epConfig);
@@ -269,7 +273,8 @@ bool SipClient::registerAccount(const QString &sipServer,
             m_account = std::make_unique<MyAccount>(this);
             m_account->create(accCfg);
 
-            qDebug() << "[PJSUA2] Registering account:" << idUri << "to" << regUri;
+            if (qEnvironmentVariable("FEYZI_SIP_DEBUG").trimmed() == QStringLiteral("1"))
+                qDebug() << "[PJSUA2] Registering account:" << idUri << "to" << regUri;
             return true;
 
         } catch (pj::Error &err) {
@@ -321,7 +326,8 @@ void SipClient::makeCall(const QString &destExtension, bool withVideo)
                 prm.opt.videoCount = (withVideo && m_enableVideo) ? 1 : 0;
 
                 m_currentCall->makeCall(destUri.toStdString(), prm);
-                qDebug() << "[PJSUA2] Outgoing call to:" << destUri;
+                if (qEnvironmentVariable("FEYZI_SIP_DEBUG").trimmed() == QStringLiteral("1"))
+                    qDebug() << "[PJSUA2] Outgoing call to:" << destUri;
             } catch (pj::Error &err) {
                 errorStr = QString("Make Call Error: %1")
                                .arg(QString::fromStdString(err.info()));

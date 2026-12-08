@@ -41,12 +41,12 @@ QByteArray udpKey()
     return key;
 }
 
-// Diagnostics are on by default so a physical key press can be traced in the
-// application output. Set FEYZI_TUYA_DEBUG=0 to silence them.
+// Diagnostics are off by default. Start the application with FEYZI_TUYA_DEBUG=1
+// to trace UDP broadcasts, status queries and published datapoints.
 void tuyaLog(const QString &message)
 {
     static const bool enabled = qEnvironmentVariable("FEYZI_TUYA_DEBUG").trimmed()
-        != QStringLiteral("0");
+        == QStringLiteral("1");
     if (enabled)
         qDebug().noquote() << "[Tuya]" << message;
 }
@@ -511,7 +511,34 @@ TuyaLocalClient::TuyaLocalClient(QObject *parent) : QObject(parent)
     statusTimer_.setInterval(3000);
     connect(&statusTimer_, &QTimer::timeout, this, &TuyaLocalClient::pollStatuses);
     statusTimer_.start();
+    autoDiscoverTimer_.setInterval(20000);
+    connect(&autoDiscoverTimer_, &QTimer::timeout, this,
+            &TuyaLocalClient::autoDiscoverMissingIps);
+    autoDiscoverTimer_.start();
     startUdpListener();
+}
+
+void TuyaLocalClient::autoDiscoverMissingIps()
+{
+    if (!discoveringDeviceId_.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = devices_.cbegin(); it != devices_.cend(); ++it) {
+        const Device &device = it.value();
+        if (!device.ip.trimmed().isEmpty())
+            continue;
+        if ((!device.version.isEmpty() && device.version != QStringLiteral("3.3"))
+            || device.key.toUtf8().size() != 16)
+            continue;
+        // Give each device one search per minute instead of probing the whole
+        // subnet on every timer tick.
+        if (now - lastAutoDiscover_.value(it.key()) < 60000)
+            continue;
+        lastAutoDiscover_.insert(it.key(), now);
+        tuyaLog(QStringLiteral("AUTO: searching the LAN for %1").arg(it.key()));
+        discoverLocalIp(it.key());
+        return;
+    }
 }
 
 void TuyaLocalClient::startUdpListener()
@@ -684,7 +711,11 @@ void TuyaLocalClient::discoverLocalIp(const QString &deviceId)
         emit localIpDiscoveryFinished(deviceId, false, {}, QStringLiteral("Tuya device was not found in the saved list"));
         return;
     }
-    const Device device = it.value();
+    Device device = it.value();
+    // A freshly imported device has no protocol version yet; protocol 3.3 is
+    // the only one this client can talk to, so assume it.
+    if (device.version.isEmpty())
+        device.version = QStringLiteral("3.3");
     if (device.version != QStringLiteral("3.3") || device.key.toUtf8().size() != 16) {
         emit localIpDiscoveryFinished(deviceId, false, {},
                                       QStringLiteral("LAN discovery currently requires protocol 3.3 and a valid local key"));
@@ -784,6 +815,7 @@ void TuyaLocalClient::setDevicesJson(const QString &json)
     tuyaLog(QStringLiteral("CONFIG: %1 device(s) loaded: %2")
                 .arg(devices_.size())
                 .arg(summary.join(QStringLiteral("; "))));
+    QTimer::singleShot(0, this, &TuyaLocalClient::autoDiscoverMissingIps);
 }
 
 QString TuyaLocalClient::datapointsJson(const QString &deviceId) const
@@ -915,7 +947,7 @@ void TuyaLocalClient::sendDatapoints(const QString &deviceId, const QJsonObject 
                     }
                 }
                 if (ok && allReported)
-                    message = QStringLiteral("Local command verified by device status");
+                    message = "";//QStringLiteral("Local command verified by device status");
                 else if (ok)
                     message = QStringLiteral("Tuya acknowledged the command, but the status reply omitted the requested DP");
             } else {
