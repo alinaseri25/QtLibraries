@@ -5,6 +5,11 @@
 #include <QJsonArray>
 #include <QHash>
 #include <QJsonValue>
+#include <QSet>
+#include <QMutex>
+#include <QList>
+#include <QUdpSocket>
+#include <QHostAddress>
 #include <QString>
 #include <QTimer>
 #include <QAtomicInt>
@@ -26,6 +31,7 @@ public:
         QString version;
         QJsonArray functions;
         QJsonArray statuses;
+        QSharedPointer<QMutex> requestMutex;
     };
 
     explicit TuyaLocalClient(QObject *parent = nullptr);
@@ -44,6 +50,7 @@ signals:
                          const QString &message, int code);
     void datapointLearned(const QString &deviceId, const QString &code,
                           const QJsonValue &value);
+    void datapointsUpdated(const QString &deviceId, const QString &statusJson);
     void errorOccurred(const QString &message, int code);
     void localIpDiscoveryProgress(const QString &deviceId, const QString &message);
     void localIpDiscoveryFinished(const QString &deviceId, bool found,
@@ -51,11 +58,24 @@ signals:
 
 private:
     void pollLearning();
+    void pollStatuses();
+    void requestStatus(const QString &deviceId);
+    void publishStatus(const QString &deviceId, const QJsonObject &status);
+    void startUdpListener();
+    void onUdpReadyRead();
+    void handleBroadcast(const QByteArray &datagram, const QHostAddress &sender,
+                         quint16 localPort);
     QHash<QString, Device> devices_;
     QTimer learningTimer_;
+    QTimer statusTimer_;
+    QList<QUdpSocket *> udpSockets_;
     QString learningDeviceId_;
     QJsonObject learningBaseline_;
     bool learningInFlight_ = false;
+    QSet<QString> statusInFlight_;
+    QHash<QString, qint64> lastStatusRequest_;
+    QHash<QString, qint64> statusRetryAfter_;
+    QHash<QString, QJsonObject> latestStatuses_;
     QThreadPool discoveryPool_;
     QString discoveringDeviceId_;
     int discoveryGeneration_ = 0;
