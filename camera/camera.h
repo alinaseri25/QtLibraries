@@ -84,6 +84,7 @@ public slots:
      * \param _autoReconnect Whether to retry selection after a media error.
      */
     void cameraSelected(int _camera, bool _autoReconnect = false);
+    void cameraSelected(int index, bool reconnect, const QSize &size, const QByteArray &expectedId);
 
     /*!
      * \brief Selects a network stream or media file URL for playback.
@@ -133,7 +134,7 @@ private:
     QUrl mediaPlayerUrl = QUrl(QString(""));
 
     /*! \brief Current lifecycle state of the camera or media source. */
-    CameraState cameraState;
+    CameraState cameraState = Stopped;
 
     /*! \brief Whether camera or media errors should trigger a reconnection attempt. */
     bool autoReconnect = false;
@@ -148,7 +149,7 @@ private:
     void fillCameraList(void);
 
     /*! \brief Creates and configures a QCamera for the currently selected device. */
-    void selectCamera(void);
+    bool selectCamera(const QSize &requested = {});
 
     /*!
      * \brief Updates the source lifecycle state and emits its status.

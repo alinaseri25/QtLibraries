@@ -3,6 +3,7 @@
 Camera::Camera(QObject *parent)
     : QObject{parent}
 {
+    captureSession.setParent(this);
     selectedCamera = 0;
     fillCameraList();
 }
@@ -39,8 +40,7 @@ void Camera::startCamera()
     }
     if(selectedCamera != -1)
     {
-        camera->start();
-        setCameraState(CameraState::Running);
+        if (camera) camera->start();
     }
     else if(mediaPlayerUrl != QUrl(QString("")))
     {
@@ -79,6 +79,7 @@ void Camera::stopCamera()
     }
     if(camera != nullptr)
     {
+        disconnect(camera, nullptr, this, nullptr);
         camera->stop();
         QThread::msleep(500);
         camera->deleteLater();
@@ -106,11 +107,13 @@ void Camera::camerListRequest()
         item["id"] = cameraDevice.id();
         item["position"] = cameraDevice.position();
 
-        // qDebug() << cameraDevice.description() << " : " << cameraDevice.photoResolutions() ;
-        // for (const QCameraFormat &format : cameraDevice.videoFormats()) {
-        //     qDebug() << "FPS: " << format.maxFrameRate() << " Height: " << format.resolution().height() << " width: " << format.resolution().width();
-        // }
-        // qDebug() << "================================================";
+        QVariantList sizes;
+        for (const auto &format : cameraDevice.videoFormats()) {
+            const QSize size = format.resolution();
+            if (size.isValid() && !sizes.contains(size)) sizes.append(size);
+        }
+        item["sizes"] = sizes;
+        item["deviceKey"] = QString::fromLatin1(cameraDevice.id().toHex());
 
         list.append(item);
     }
@@ -177,29 +180,23 @@ void Camera::cameraSelected(const QString &url, bool _autoReconnect)
 
 void Camera::cameraSelected(int _camera, bool _autoReconnect)
 {
-    if(cameraState == Stopping)
-    {
+    cameraSelected(_camera, _autoReconnect, {}, {});
+}
+
+void Camera::cameraSelected(int index, bool reconnect, const QSize &resolution, const QByteArray &expectedId)
+{
+    if (index < 0 || index >= cameras.size() ||
+        (!expectedId.isEmpty() && cameras.at(index).id() != expectedId)) {
+        setCameraState(Error);
         return;
     }
-    if(cameraState == Running)
-    {
-        pauseCamera();
-    }
-    autoReconnect = _autoReconnect;
-    stopCamera();
-    setCameraState(CameraState::Starting);
-    if(videoSink == nullptr)
-    {
-        setVideoSink(new QVideoSink(nullptr));
-    }
-
-    if (_camera < 0 || _camera >= cameras.size())
-    {
-        _camera = 0;
-    }
-    selectedCamera = _camera;
-    mediaPlayerUrl = QUrl(QString(""));
-    selectCamera();
+    autoReconnect = reconnect;
+    if (camera || mediaPlayer) stopCamera();
+    selectedCamera = index;
+    mediaPlayerUrl.clear();
+    if (!videoSink) setVideoSink(nullptr);
+    if (!selectCamera(resolution)) { setCameraState(Error); return; }
+    setCameraState(Starting);
     if(frameCounter == nullptr)
     {
         frameCounter = new QTimer(nullptr);
@@ -215,7 +212,7 @@ void Camera::fillCameraList()
     cameras = QMediaDevices::videoInputs();
 }
 
-void Camera::selectCamera()
+bool Camera::selectCamera(const QSize &requested)
 {
     QCameraDevice device = cameras[selectedCamera];
 
@@ -230,18 +227,29 @@ void Camera::selectCamera()
         int pixels = resolution.width() * resolution.height();
 
         // فقط فرمت‌های 30fps یا بالاتر
-        if (format.maxFrameRate() >= 30 && pixels > maxResolution) {
+        if (requested.isValid()
+                ? resolution == requested && (bestFormat.isNull() || format.maxFrameRate() > bestFormat.maxFrameRate())
+                : format.maxFrameRate() >= 30 && pixels > maxResolution) {
             maxResolution = pixels;
             bestFormat = format;
         }
     }
 
+    if (requested.isValid() && bestFormat.isNull()) return false;
+    connect(camera, &QCamera::activeChanged, this, [this](bool active) {
+        if (active && cameraState == Starting) setCameraState(Running);
+        else if (!active && cameraState == Running) setCameraState(Stopped);
+    });
+    connect(camera, &QCamera::errorOccurred, this, [this](QCamera::Error, const QString &message) {
+        setCameraState(Error, message);
+    });
     if (bestFormat.isNull() == false) {
         camera->setCameraFormat(bestFormat);
     }
 
     captureSession.setCamera(camera);
     captureSession.setVideoSink(videoSink);
+    return true;
 }
 
 void Camera::setCameraState(CameraState _state, const QString &_msg)
