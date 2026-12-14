@@ -270,34 +270,14 @@ void Camera::processFrame(const QVideoFrame &frame)
 {
     FPSCounter++;
 
-    if(cameraFrame.inProgress)
+    if (cameraFrame.inProgress.load(std::memory_order_acquire))
     {
-        return;
+        return; // Drop frame
     }
-    f = frame;
 
-    cameraFrame.width  = f.width();
-    cameraFrame.height = f.height();
-    cameraFrame.format = f.pixelFormat();
-    if (f.map(QVideoFrame::ReadOnly))
-    {
-        int planes = f.planeCount();
+    cameraFrame.videoFrame = frame;
 
-        for(int i = 0; i < planes && i < 3; i++)
-        {
-            cameraFrame.plane[i]  = f.bits(i);
-            cameraFrame.stride[i] = f.bytesPerLine(i);
-        }
-
-        emit newFrameRecieved(&cameraFrame);
-        return;
-    }
-    else
-    {
-        cameraFrame.inProgress = false;
-        qWarning() << QString("Cannot read this frame Type (") << f.pixelFormat() << QString(")!");
-        return;
-    }
+    emit newFrameRecieved(&cameraFrame);
 }
 
 void Camera::onFrameCounterTimeout()

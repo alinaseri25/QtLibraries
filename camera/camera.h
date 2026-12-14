@@ -24,21 +24,14 @@
  */
 struct CameraFrame
 {
-    /*! \brief Frame width in pixels. */
-    int width;
-    /*! \brief Frame height in pixels. */
-    int height;
+    QVideoFrame videoFrame;
 
-    /*! \brief Pointers to up to three image planes. */
-    uint8_t* plane[3];
-    /*! \brief Row stride in bytes for each corresponding image plane. */
-    int stride[3];
+    int width() const { return videoFrame.width(); }
+    int height() const { return videoFrame.height(); }
+    bool isValid() const { return videoFrame.isValid(); }
 
     /*! \brief Guard flag used to skip processing while a consumer holds this frame. */
-    bool inProgress = false;
-
-    /*! \brief Pixel format reported by the captured video frame. */
-    QVideoFrameFormat::PixelFormat format;
+    std::atomic<bool> inProgress {false};
 };
 
 /*!
