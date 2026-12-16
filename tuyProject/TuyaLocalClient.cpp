@@ -20,6 +20,8 @@
 #include <QTimer>
 
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 
 namespace {
 constexpr quint32 kFrameStart = 0x000055aa;
@@ -41,8 +43,7 @@ QByteArray udpKey()
     return key;
 }
 
-// Diagnostics are off by default. Start the application with FEYZI_TUYA_DEBUG=1
-// to trace UDP broadcasts, status queries and published datapoints.
+// Enable detailed Tuya LAN diagnostics only when explicitly requested.
 void tuyaLog(const QString &message)
 {
     static const bool enabled = qEnvironmentVariable("FEYZI_TUYA_DEBUG").trimmed()
@@ -117,6 +118,221 @@ QByteArray aesEcb(const QByteArray &input, const QByteArray &key, bool encrypt)
         return {};
     output.resize(first + last);
     return output;
+}
+
+QByteArray aesEcbNoPadding(const QByteArray &input, const QByteArray &key, bool encrypt)
+{
+    if (key.size() != 16 || input.size() % 16 != 0)
+        return {};
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx)
+        return {};
+    QByteArray output(input.size() + EVP_MAX_BLOCK_LENGTH, '\0');
+    int first = 0, last = 0;
+    const bool ok = (encrypt
+        ? EVP_EncryptInit_ex(ctx, EVP_aes_128_ecb(), nullptr,
+                             reinterpret_cast<const unsigned char *>(key.constData()), nullptr)
+        : EVP_DecryptInit_ex(ctx, EVP_aes_128_ecb(), nullptr,
+                             reinterpret_cast<const unsigned char *>(key.constData()), nullptr)) == 1
+        && EVP_CIPHER_CTX_set_padding(ctx, 0) == 1
+        && (encrypt
+            ? EVP_EncryptUpdate(ctx, reinterpret_cast<unsigned char *>(output.data()), &first,
+                                reinterpret_cast<const unsigned char *>(input.constData()), input.size())
+            : EVP_DecryptUpdate(ctx, reinterpret_cast<unsigned char *>(output.data()), &first,
+                                reinterpret_cast<const unsigned char *>(input.constData()), input.size())) == 1
+        && (encrypt
+            ? EVP_EncryptFinal_ex(ctx, reinterpret_cast<unsigned char *>(output.data()) + first, &last)
+            : EVP_DecryptFinal_ex(ctx, reinterpret_cast<unsigned char *>(output.data()) + first, &last)) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok)
+        return {};
+    output.resize(first + last);
+    return output;
+}
+
+QByteArray trimTrailingNuls(QByteArray data);
+bool makeFrame(quint32 command, const QByteArray &payload, QByteArray *frame);
+
+QByteArray hmacSha256(const QByteArray &data, const QByteArray &key)
+{
+    QByteArray result(EVP_MAX_MD_SIZE, '\0');
+    unsigned int size = 0;
+    if (!HMAC(EVP_sha256(), key.constData(), key.size(),
+              reinterpret_cast<const unsigned char *>(data.constData()), data.size(),
+              reinterpret_cast<unsigned char *>(result.data()), &size))
+        return {};
+    result.resize(int(size));
+    return result;
+}
+
+bool readRawFrame(QTcpSocket &socket, QByteArray *bytes, QString *error, int timeoutMs)
+{
+    bytes->clear();
+    while (bytes->size() < 16) {
+        if (!socket.waitForReadyRead(timeoutMs) && socket.bytesAvailable() == 0) {
+            *error = QStringLiteral("No response from Tuya device on local port 6668");
+            return false;
+        }
+        *bytes += socket.readAll();
+    }
+    if (readU32(bytes->constData()) != kFrameStart) {
+        *error = QStringLiteral("Invalid Tuya LAN frame header");
+        return false;
+    }
+    const quint32 length = readU32(bytes->constData() + 12);
+    if (length < 8 || length > 1024 * 1024) {
+        *error = QStringLiteral("Invalid Tuya LAN frame length");
+        return false;
+    }
+    const qsizetype total = 16 + qsizetype(length);
+    while (bytes->size() < total) {
+        if (!socket.waitForReadyRead(timeoutMs) && socket.bytesAvailable() == 0) {
+            *error = QStringLiteral("Incomplete response from Tuya device");
+            return false;
+        }
+        *bytes += socket.readAll();
+    }
+    bytes->truncate(total);
+    return true;
+}
+
+bool writeFrame(QTcpSocket &socket, const QByteArray &frame, QString *error, int timeoutMs)
+{
+    if (socket.write(frame) != frame.size() || !socket.waitForBytesWritten(timeoutMs)) {
+        *error = QStringLiteral("Could not send a local Tuya request: %1").arg(socket.errorString());
+        return false;
+    }
+    return true;
+}
+
+bool exchange34(QTcpSocket &socket, const QByteArray &localKey, quint32 command,
+                const QJsonObject &body, QJsonObject *response, QString *error,
+                int timeoutMs)
+{
+    // Tuya 3.4 establishes a fresh session for every TCP connection.
+    QByteArray clientNonce(16, '\0');
+    if (RAND_bytes(reinterpret_cast<unsigned char *>(clientNonce.data()), clientNonce.size()) != 1) {
+        *error = QStringLiteral("Could not create Tuya session nonce");
+        return false;
+    }
+    const auto makeAuthenticatedFrame = [](quint32 seq, quint32 cmd, const QByteArray &payload,
+                                           const QByteArray &macKey) {
+        QByteArray out;
+        appendU32(out, kFrameStart);
+        appendU32(out, seq);
+        appendU32(out, cmd);
+        appendU32(out, quint32(payload.size() + 36));
+        out += payload;
+        out += hmacSha256(out, macKey);
+        appendU32(out, kFrameEnd);
+        return out;
+    };
+    // The 3.4 negotiation payloads use AES-ECB with PKCS#7 padding, including
+    // the 16-byte client nonce and the 32-byte finish HMAC.
+    const QByteArray encryptedNonce = aesEcb(clientNonce, localKey, true);
+    const QByteArray startFrame = makeAuthenticatedFrame(1, 0x03, encryptedNonce, localKey);
+    if (encryptedNonce.isEmpty() || !writeFrame(socket, startFrame, error, timeoutMs))
+        return false;
+
+    QByteArray frame;
+    if (!readRawFrame(socket, &frame, error, timeoutMs))
+        return false;
+    const int handshakeMacOffset = frame.size() - 36;
+    if (frame.size() < 16 + 4 + 48 + 36) {
+        *error = QStringLiteral("Tuya 3.4 session response is too short (%1 bytes)").arg(frame.size());
+        return false;
+    }
+    if (readU32(frame.constData() + 8) != 0x04) {
+        *error = QStringLiteral("Tuya 3.4 expected session response command 0x04, received 0x%1")
+                     .arg(QString::number(readU32(frame.constData() + 8), 16));
+        return false;
+    }
+    if (readU32(frame.constData() + frame.size() - 4) != kFrameEnd) {
+        *error = QStringLiteral("Tuya 3.4 session response has an invalid frame suffix");
+        return false;
+    }
+    if (hmacSha256(frame.left(handshakeMacOffset), localKey) != frame.mid(handshakeMacOffset, 32)) {
+        *error = QStringLiteral("Tuya 3.4 session response HMAC check failed");
+        return false;
+    }
+    const QByteArray remoteBlock = aesEcb(frame.mid(20, handshakeMacOffset - 20), localKey, false);
+    if (remoteBlock.size() < 48) {
+        *error = QStringLiteral("Could not decrypt Tuya 3.4 session nonce");
+        return false;
+    }
+    const QByteArray remoteNonce = remoteBlock.left(16);
+    if (remoteBlock.mid(16, 32) != hmacSha256(clientNonce, localKey)) {
+        *error = QStringLiteral("Tuya 3.4 session nonce authentication failed");
+        return false;
+    }
+    QByteArray nonceXor(16, '\0');
+    for (int i = 0; i < 16; ++i)
+        nonceXor[i] = char(quint8(clientNonce[i]) ^ quint8(remoteNonce[i]));
+    const QByteArray sessionKey = aesEcbNoPadding(nonceXor, localKey, true);
+    const QByteArray finishPayload = aesEcb(hmacSha256(remoteNonce, localKey), localKey, true);
+    const QByteArray finishFrame = makeAuthenticatedFrame(readU32(frame.constData() + 4) + 1,
+                                                           0x05, finishPayload, localKey);
+    if (sessionKey.size() != 16 || !writeFrame(socket, finishFrame, error, timeoutMs))
+        return false;
+
+    const quint32 wireCommand = command == kDpQueryCommand ? 0x10
+        : command == kControlCommand ? 0x0d : command;
+    QJsonObject wireBody = body;
+    if (command == kDpQueryCommand)
+        wireBody = {};
+    if (command == kControlCommand) {
+        wireBody = {{QStringLiteral("protocol"), 5},
+                    {QStringLiteral("t"), QDateTime::currentSecsSinceEpoch()},
+                    {QStringLiteral("data"), body}};
+    }
+    QByteArray plain = QJsonDocument(wireBody).toJson(QJsonDocument::Compact);
+    if (wireCommand != 0x10)
+        plain.prepend(QByteArrayLiteral("3.4") + QByteArray(12, '\0'));
+    const QByteArray requestPayload = aesEcb(plain, sessionKey, true);
+    const QByteArray requestFrame = makeAuthenticatedFrame(readU32(frame.constData() + 4) + 2,
+                                                            wireCommand, requestPayload, sessionKey);
+    if (!writeFrame(socket, requestFrame, error, timeoutMs))
+        return false;
+
+    if (!readRawFrame(socket, &frame, error, timeoutMs))
+        return false;
+    if (frame.size() < 16 + 4 + 32 + 4 || readU32(frame.constData() + frame.size() - 4) != kFrameEnd) {
+        *error = QStringLiteral("Invalid Tuya 3.4 response frame");
+        return false;
+    }
+    const int macOffset = frame.size() - 36;
+    const QByteArray expectedMac = hmacSha256(frame.left(macOffset), sessionKey);
+    if (expectedMac != frame.mid(macOffset, 32)) {
+        *error = QStringLiteral("Tuya 3.4 response authentication failed");
+        return false;
+    }
+    const quint32 responseCommand = readU32(frame.constData() + 8);
+    if (responseCommand != 0x08 && responseCommand != 0x0a && responseCommand != 0x07
+        && responseCommand != 0x10 && responseCommand != 0x0d) {
+        *error = QStringLiteral("Unexpected Tuya response command %1").arg(responseCommand);
+        return false;
+    }
+    if (readU32(frame.constData() + 16) != 0) {
+        *error = QStringLiteral("Tuya device returned local error %1").arg(readU32(frame.constData() + 16));
+        return false;
+    }
+    const QByteArray responsePayload = frame.mid(20, macOffset - 20);
+    if (responsePayload.isEmpty() && command == kControlCommand) {
+        *response = {};
+        return true;
+    }
+    QByteArray encryptedResponse = responsePayload;
+    if (encryptedResponse.startsWith(QByteArrayLiteral("3.4")))
+        encryptedResponse = encryptedResponse.mid(15);
+    QByteArray decoded = aesEcb(encryptedResponse, sessionKey, false);
+    decoded = trimTrailingNuls(decoded);
+    const QJsonDocument json = QJsonDocument::fromJson(decoded);
+    if (!json.isObject()) {
+        *error = QStringLiteral("Could not decode Tuya 3.4 local response");
+        return false;
+    }
+    *response = json.object();
+    return true;
 }
 
 QByteArray aesGcmDecrypt(const QByteArray &input, const QByteArray &key,
@@ -277,16 +493,24 @@ bool exchange(const QString &ip, const QString &key, const QString &version,
               quint32 command, const QJsonObject &body, QJsonObject *response,
               QString *error, int timeoutMs = 1500)
 {
-    // Tuya protocol 3.4/3.5 requires a session-key handshake. Refuse it explicitly
-    // until that handshake is implemented; never fall back to cloud commands.
-    if (version != QStringLiteral("3.3")) {
-        *error = QStringLiteral("Local Tuya protocol %1 is not supported yet (protocol 3.3 is supported)").arg(version);
+    if (version != QStringLiteral("3.3") && version != QStringLiteral("3.4")) {
+        *error = QStringLiteral("Local Tuya protocol %1 is not supported yet (protocols 3.3 and 3.4 are supported)").arg(version);
         return false;
     }
     const QByteArray keyBytes = key.toUtf8();
     if (keyBytes.size() != 16) {
         *error = QStringLiteral("The saved Tuya local key is missing or is not 16 bytes");
         return false;
+    }
+    if (version == QStringLiteral("3.4")) {
+        QTcpSocket socket;
+        socket.connectToHost(ip, kLocalPort);
+        if (!socket.waitForConnected(timeoutMs)) {
+            *error = QStringLiteral("Cannot connect to Tuya device at %1:%2: %3")
+                         .arg(ip).arg(kLocalPort).arg(socket.errorString());
+            return false;
+        }
+        return exchange34(socket, keyBytes, command, body, response, error, timeoutMs);
     }
     QByteArray requestPayload;
     if (command == kDpQueryCommand) {
@@ -527,7 +751,8 @@ void TuyaLocalClient::autoDiscoverMissingIps()
         const Device &device = it.value();
         if (!device.ip.trimmed().isEmpty())
             continue;
-        if ((!device.version.isEmpty() && device.version != QStringLiteral("3.3"))
+        if ((!device.version.isEmpty() && device.version != QStringLiteral("3.3")
+             && device.version != QStringLiteral("3.4"))
             || device.key.toUtf8().size() != 16)
             continue;
         // Give each device one search per minute instead of probing the whole
@@ -626,13 +851,28 @@ void TuyaLocalClient::handleBroadcast(const QByteArray &datagram, const QHostAdd
         return;
     }
     tuyaLog(QStringLiteral("UDP: matched saved device %1").arg(deviceId));
-
-    if (devices_[deviceId].ip.trimmed().isEmpty()) {
-        const QString announcedIp = payload.value(QStringLiteral("ip")).toString();
-        if (!announcedIp.isEmpty())
-            devices_[deviceId].ip = announcedIp;
-        else if (sender.protocol() == QAbstractSocket::IPv4Protocol)
-            devices_[deviceId].ip = sender.toString();
+    const QString announcedVersion = payload.value(QStringLiteral("version")).toString(
+        payload.value(QStringLiteral("pv")).toString());
+    const QString discoveredIp = sender.protocol() == QAbstractSocket::IPv4Protocol
+        ? sender.toString() : payload.value(QStringLiteral("ip")).toString();
+    const QString usableVersion = announcedVersion == QStringLiteral("3.3")
+            || announcedVersion == QStringLiteral("3.4")
+        ? announcedVersion : devices_[deviceId].version;
+    if (!discoveredIp.isEmpty()
+        && (devices_[deviceId].ip != discoveredIp || devices_[deviceId].version != usableVersion)) {
+        devices_[deviceId].ip = discoveredIp;
+        if (!usableVersion.isEmpty())
+            devices_[deviceId].version = usableVersion;
+        tuyaLog(QStringLiteral("UDP: discovered %1 at %2 using local protocol %3")
+                    .arg(deviceId, discoveredIp, usableVersion));
+        emit localDeviceDiscovered(deviceId, discoveredIp, usableVersion);
+        if (discoveringDeviceId_ == deviceId) {
+            ++discoveryGeneration_;
+            discoveryCancelled_->storeRelease(1);
+            discoveringDeviceId_.clear();
+            emit localIpDiscoveryFinished(deviceId, true, discoveredIp, usableVersion,
+                                           QStringLiteral("Device found from its LAN announcement"));
+        }
     }
 
     const QJsonObject status = datapointsFromResponse(payload);
@@ -701,35 +941,41 @@ void TuyaLocalClient::publishStatus(const QString &deviceId, const QJsonObject &
 void TuyaLocalClient::discoverLocalIp(const QString &deviceId)
 {
     if (!discoveringDeviceId_.isEmpty()) {
-        emit localIpDiscoveryFinished(deviceId, false, {},
+        emit localIpDiscoveryFinished(deviceId, false, {}, {},
                                       QStringLiteral("Another Tuya LAN search is already running"));
         return;
     }
 
     const auto it = devices_.constFind(deviceId);
     if (it == devices_.cend()) {
-        emit localIpDiscoveryFinished(deviceId, false, {}, QStringLiteral("Tuya device was not found in the saved list"));
+        emit localIpDiscoveryFinished(deviceId, false, {}, {}, QStringLiteral("Tuya device was not found in the saved list"));
         return;
     }
     Device device = it.value();
-    // A freshly imported device has no protocol version yet; protocol 3.3 is
-    // the only one this client can talk to, so assume it.
+    // A freshly imported device has no protocol version; retain 3.3 as the
+    // active probe fallback until its LAN announcement identifies it.
     if (device.version.isEmpty())
         device.version = QStringLiteral("3.3");
-    if (device.version != QStringLiteral("3.3") || device.key.toUtf8().size() != 16) {
-        emit localIpDiscoveryFinished(deviceId, false, {},
-                                      QStringLiteral("LAN discovery currently requires protocol 3.3 and a valid local key"));
+    if ((device.version != QStringLiteral("3.3") && device.version != QStringLiteral("3.4"))
+        || device.key.toUtf8().size() != 16) {
+        emit localIpDiscoveryFinished(deviceId, false, {}, {},
+                                      QStringLiteral("LAN discovery requires a supported protocol and valid local key"));
         return;
     }
 
-    const QStringList candidates = localSubnetCandidates();
+    // If an address is already saved, validate that exact host first. A subnet
+    // sweep here can start hundreds of needless 3.4 handshakes and contend with
+    // normal status polling to the same device.
+    const QStringList candidates = device.ip.trimmed().isEmpty()
+        ? localSubnetCandidates() : QStringList{device.ip.trimmed()};
     if (candidates.isEmpty()) {
-        emit localIpDiscoveryFinished(deviceId, false, {},
+        emit localIpDiscoveryFinished(deviceId, false, {}, {},
                                       QStringLiteral("No active IPv4 LAN interface was found"));
         return;
     }
 
     discoveringDeviceId_ = deviceId;
+    discoverySavedIpError_.clear();
     discoveryFound_ = false;
     discoveryRemaining_ = candidates.size();
     const int generation = ++discoveryGeneration_;
@@ -737,6 +983,9 @@ void TuyaLocalClient::discoverLocalIp(const QString &deviceId)
     const QSharedPointer<QAtomicInt> cancelled = discoveryCancelled_;
     emit localIpDiscoveryProgress(deviceId,
         QStringLiteral("Searching %1 local addresses…").arg(candidates.size()));
+    tuyaLog(QStringLiteral("DISCOVERY: searching for %1 (%2), saved IP %3, protocol %4, %5 IPv4 candidates")
+                .arg(device.name, device.id, device.ip.isEmpty() ? QStringLiteral("none") : device.ip,
+                     device.version, QString::number(candidates.size())));
 
     QPointer<TuyaLocalClient> guard(this);
     for (const QString &ip : candidates) {
@@ -745,28 +994,50 @@ void TuyaLocalClient::discoverLocalIp(const QString &deviceId)
             QJsonObject response;
             QString error;
             if (!cancelled->loadAcquire()) {
-                const bool ok = exchange(ip, device.key, device.version, kDpQueryCommand,
-                                         statusQuery(device.id), &response, &error, 350);
+                bool ok = false;
+                if (ip == device.ip && !device.ip.isEmpty()) {
+                    QMutexLocker requestLock(device.requestMutex.data());
+                    ok = exchange(ip, device.key, device.version, kDpQueryCommand,
+                                  statusQuery(device.id), &response, &error, 1500);
+                } else {
+                    ok = exchange(ip, device.key, device.version, kDpQueryCommand,
+                                  statusQuery(device.id), &response, &error, 350);
+                }
                 found = ok && responseBelongsToDevice(response, device.id);
+                if (ip == device.ip) {
+                    tuyaLog(QStringLiteral("DISCOVERY: saved IP %1 probe: %2")
+                                .arg(ip, found ? QStringLiteral("matched device")
+                                               : ok ? QStringLiteral("device responded but ID/datapoints did not match")
+                                                    : error));
+                }
             }
 
             if (!guard)
                 return;
-            QMetaObject::invokeMethod(guard.data(), [guard, deviceId, generation, ip, found, cancelled]() {
+            QMetaObject::invokeMethod(guard.data(), [guard, deviceId, generation, ip, found, cancelled,
+                                                      version = device.version,
+                                                      savedIp = device.ip, error]() {
                 if (!guard || generation != guard->discoveryGeneration_)
                     return;
+                if (!found && !savedIp.isEmpty() && ip == savedIp)
+                    guard->discoverySavedIpError_ = error;
                 if (found && !guard->discoveryFound_) {
                     guard->discoveryFound_ = true;
                     cancelled->storeRelease(1);
                     if (guard->devices_.contains(deviceId))
                         guard->devices_[deviceId].ip = ip;
-                    emit guard->localIpDiscoveryFinished(deviceId, true, ip,
+                    emit guard->localIpDiscoveryFinished(deviceId, true, ip, version,
                                                          QStringLiteral("Device found on the local network"));
                 }
                 if (--guard->discoveryRemaining_ == 0) {
                     if (!guard->discoveryFound_)
-                        emit guard->localIpDiscoveryFinished(deviceId, false, {},
-                            QStringLiteral("No matching device found. Check Wi-Fi, protocol 3.3, and local port 6668."));
+                        emit guard->localIpDiscoveryFinished(deviceId, false, {}, {},
+                            savedIp.trimmed().isEmpty()
+                                ? QStringLiteral("No matching device found on the local network")
+                                : QStringLiteral("No matching Tuya response at %1: %2")
+                                      .arg(savedIp, guard->discoverySavedIpError_.isEmpty()
+                                          ? QStringLiteral("check the local key, protocol version, and port 6668")
+                                          : guard->discoverySavedIpError_));
                     guard->discoveringDeviceId_.clear();
                 }
             }, Qt::QueuedConnection);
@@ -972,8 +1243,8 @@ void TuyaLocalClient::startDatapointLearning(const QString &deviceId)
         emit errorOccurred(QStringLiteral("Select a Tuya device with a saved LAN IP first"), 0);
         return;
     }
-    if (it->version != QStringLiteral("3.3")) {
-        emit errorOccurred(QStringLiteral("Local learning currently supports Tuya protocol 3.3; this device reports %1")
+    if (it->version != QStringLiteral("3.3") && it->version != QStringLiteral("3.4")) {
+        emit errorOccurred(QStringLiteral("Local learning currently supports Tuya protocols 3.3 and 3.4; this device reports %1")
                                .arg(it->version.isEmpty() ? QStringLiteral("unknown version") : it->version), 0);
         return;
     }
@@ -1007,7 +1278,8 @@ void TuyaLocalClient::requestStatus(const QString &deviceId)
         tuyaLog(QStringLiteral("STATUS: %1 has no LAN IP yet").arg(deviceId));
         return;
     }
-    if (device.version != QStringLiteral("3.3") || device.id == learningDeviceId_
+    if ((device.version != QStringLiteral("3.3") && device.version != QStringLiteral("3.4"))
+        || device.id == learningDeviceId_
         || statusInFlight_.contains(device.id))
         return;
     // Devices repeat their announcement several times per key press; keep the

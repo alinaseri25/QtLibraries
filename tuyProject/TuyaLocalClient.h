@@ -54,7 +54,10 @@ signals:
     void errorOccurred(const QString &message, int code);
     void localIpDiscoveryProgress(const QString &deviceId, const QString &message);
     void localIpDiscoveryFinished(const QString &deviceId, bool found,
-                                  const QString &ipAddress, const QString &message);
+                                  const QString &ipAddress, const QString &protocolVersion,
+                                  const QString &message);
+    void localDeviceDiscovered(const QString &deviceId, const QString &ipAddress,
+                               const QString &protocolVersion);
 
 private:
     void pollLearning();
@@ -81,6 +84,7 @@ private:
     QHash<QString, QJsonObject> latestStatuses_;
     QThreadPool discoveryPool_;
     QString discoveringDeviceId_;
+    QString discoverySavedIpError_;
     int discoveryGeneration_ = 0;
     int discoveryRemaining_ = 0;
     bool discoveryFound_ = false;
