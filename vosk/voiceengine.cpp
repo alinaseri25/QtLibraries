@@ -1,5 +1,18 @@
 #include "voiceengine.h"
 
+namespace {
+// Runtime diagnostics stay quiet unless the application is started with
+// FEYZI_VOICE_DEBUG=1. Warnings and errors keep using qWarning/qCritical.
+bool voiceDebugEnabled()
+{
+    static const bool enabled = qEnvironmentVariable("FEYZI_VOICE_DEBUG").trimmed()
+            == QStringLiteral("1");
+    return enabled;
+}
+}
+
+#define VOICE_LOG if (voiceDebugEnabled()) qDebug()
+
 VoiceEngine::VoiceEngine(QObject *parent)
     : QObject(parent)
 {
@@ -50,21 +63,21 @@ bool VoiceEngine::initialize(const QString &modelPath)
     release();
 
     vosk_set_log_level(0);
-    qDebug() << "[VOICE] Loading Vosk model:" << modelPath;
+    VOICE_LOG << "[VOICE] Loading Vosk model:" << modelPath;
 
     model = vosk_model_new(modelPath.toUtf8());
     if (!model) {
-        qDebug() << "[VOICE] ERROR: Failed to load Vosk model.";
+        VOICE_LOG << "[VOICE] ERROR: Failed to load Vosk model.";
         return false;
     }
 
     recognizer = vosk_recognizer_new(model, 16000.0);
     if (!recognizer) {
-        qDebug() << "[VOICE] ERROR: Failed to create recognizer.";
+        VOICE_LOG << "[VOICE] ERROR: Failed to create recognizer.";
         return false;
     }
 
-    qDebug() << "[VOICE] Vosk initialized in FULL MODEL MODE.";
+    VOICE_LOG << "[VOICE] Vosk initialized in FULL MODEL MODE.";
     return true;
 }
 
@@ -75,12 +88,12 @@ bool VoiceEngine::initialize(const QString &modelPath)
 bool VoiceEngine::start(int deviceId)
 {
     if (!model || !recognizer) {
-        qDebug() << "[VOICE] ERROR: Engine not initialized.";
+        VOICE_LOG << "[VOICE] ERROR: Engine not initialized.";
         return false;
     }
 
     if (running) {
-        qDebug() << "[VOICE] WARNING: Audio capture is already running.";
+        VOICE_LOG << "[VOICE] WARNING: Audio capture is already running.";
         return true;
     }
 
@@ -95,11 +108,11 @@ bool VoiceEngine::start(int deviceId)
     }
 
     if (selected.isNull()) {
-        qDebug() << "[VOICE] ERROR: No audio input device available.";
+        VOICE_LOG << "[VOICE] ERROR: No audio input device available.";
         return false;
     }
 
-    qDebug() << "[VOICE] Using input device:" << selected.description() << selected.id();
+    VOICE_LOG << "[VOICE] Using input device:" << selected.description() << selected.id();
 
     format.setSampleRate(16000);
     format.setChannelCount(1);
@@ -112,18 +125,18 @@ bool VoiceEngine::start(int deviceId)
     audio = new QAudioSource(selected, format, this);
     audioIO = audio->start();
     if (!audioIO) {
-        qDebug() << "[VOICE] ERROR: Failed to start audio input.";
+        VOICE_LOG << "[VOICE] ERROR: Failed to start audio input.";
         return false;
     }
 
     connect(audioIO, &QIODevice::readyRead, this, &VoiceEngine::processAudio);
 
-    qDebug() << "[VOICE] Capture format:" << audio->format().sampleRate()
+    VOICE_LOG << "[VOICE] Capture format:" << audio->format().sampleRate()
              << "Hz," << audio->format().channelCount() << "ch,"
              << audio->format().sampleFormat();
 
     running = true;
-    qDebug() << "[VOICE] Audio capture started.";
+    VOICE_LOG << "[VOICE] Audio capture started.";
     return true;
 }
 
@@ -151,7 +164,7 @@ void VoiceEngine::processAudio()
     }
     totalBytes += data.size();
     if (totalBytes >= 32000) { // ~1 ثانیه صدا با 16kHz/Int16
-        qDebug() << "[VOICE] Input level peak:" << peak << "(0-32768)";
+        VOICE_LOG << "[VOICE] Input level peak:" << peak << "(0-32768)";
         totalBytes = 0;
         peak = 0;
     }
@@ -199,7 +212,7 @@ void VoiceEngine::stop()
     }
     audioIO = nullptr;
 
-    qDebug() << "[VOICE] Audio stopped.";
+    VOICE_LOG << "[VOICE] Audio stopped.";
 }
 
 
@@ -238,7 +251,7 @@ void VoiceEngine::enableGrammar(const QStringList &words)
     vosk_recognizer_free(recognizer);
     recognizer = grammarRecognizer;
 
-    qDebug() << "[VOICE] Grammar ENABLED:" << *grammerDoc;
+    VOICE_LOG << "[VOICE] Grammar ENABLED:" << *grammerDoc;
 }
 
 void VoiceEngine::disableGrammar()
@@ -261,7 +274,7 @@ void VoiceEngine::disableGrammar()
 
     recognizer = vosk_recognizer_new(model, 16000.0);
 
-    qDebug() << "[VOICE] Grammar DISABLED → FULL MODEL restored.";
+    VOICE_LOG << "[VOICE] Grammar DISABLED → FULL MODEL restored.";
 }
 
 QList<QAudioDevice> *VoiceEngine::getAudioDevices()
