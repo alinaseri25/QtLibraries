@@ -159,12 +159,14 @@ void Camera::cameraSelected(const QString &url, bool _autoReconnect)
 #ifdef Q_OS_ANDROID
     mediaPlayer = new QMediaPlayer(nullptr);
     mediaPlayer->setVideoSink(videoSink);
+    mediaPlayer->setLoops(QMediaPlayer::Infinite);
     mediaPlayer->setSource(mediaPlayerUrl);
     connect(mediaPlayer,&QMediaPlayer::errorOccurred,this,&Camera::onError);
     connect(mediaPlayer,&QMediaPlayer::mediaStatusChanged,this,&Camera::onMediaStatusChanged);
 #else
     mediaPlayer = new QMediaPlayer(nullptr);
     mediaPlayer->setVideoSink(videoSink);
+    mediaPlayer->setLoops(QMediaPlayer::Infinite);
     mediaPlayer->setSource(mediaPlayerUrl);
     connect(mediaPlayer,&QMediaPlayer::errorOccurred,this,&Camera::onError);
     connect(mediaPlayer,&QMediaPlayer::mediaStatusChanged,this,&Camera::onMediaStatusChanged);
@@ -226,7 +228,7 @@ bool Camera::selectCamera(const QSize &requested)
         QSize resolution = format.resolution();
         int pixels = resolution.width() * resolution.height();
 
-        // فقط فرمت‌های 30fps یا بالاتر
+        // Only formats at 30 fps or higher
         if (requested.isValid()
                 ? resolution == requested && (bestFormat.isNull() || format.maxFrameRate() > bestFormat.maxFrameRate())
                 : format.maxFrameRate() >= 30 && pixels > maxResolution) {
@@ -314,6 +316,16 @@ void Camera::onError(QMediaPlayer::Error error, const QString &errorString)
 
 void Camera::onMediaStatusChanged(QMediaPlayer::MediaStatus status)
 {
+    if(status == QMediaPlayer::EndOfMedia)
+    {
+        // Keep file playback running until the user explicitly pauses it.
+        if(mediaPlayer != nullptr && cameraState == CameraState::Running)
+        {
+            mediaPlayer->setPosition(0);
+            mediaPlayer->play();
+        }
+        return;
+    }
     if(status == QMediaPlayer::InvalidMedia)
     {
         setCameraState(CameraState::Error,QString("Invalid Media"));

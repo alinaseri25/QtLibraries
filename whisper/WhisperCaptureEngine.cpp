@@ -59,7 +59,7 @@ void WhisperStreamingEngine::selectDevice(const int &id)
     else
     {
         for (auto &d : audioDevices) {
-            if (d.id() == id) {
+            if (d.id().toInt() == id) {
                 selectedDevice = d;
                 break;
             }

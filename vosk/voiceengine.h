@@ -6,6 +6,7 @@
 #include <QAudioSource>
 #include <QAudioDevice>
 #include <QAudioFormat>
+#include <QMediaDevices>
 #include <QThread>
 #include <QByteArray>
 #include <QDebug>
@@ -31,11 +32,16 @@ public:
     void enableGrammar(const QStringList &words);
     void disableGrammar();
 
+    // Audio input devices
     QList<QAudioDevice> *getAudioDevices(void);
+    QList<QAudioDevice> audioDevices() const;
+    QStringList audioDeviceNames() const;
+    int defaultAudioDeviceIndex() const;
 
 signals:
     void finalResult(const QJsonDocument finalResultDoc);
     void partialResult(const QJsonDocument partialResultDoc);
+    void audioDevicesChanged();
 
 private slots:
     void processAudio();
@@ -50,6 +56,7 @@ private:
     QAudioSource *audio = nullptr;
     QIODevice *audioIO = nullptr;
 
+    QMediaDevices *mediaDevices = nullptr;
     QList<QAudioDevice> devices;
 
     QAudioFormat format;
