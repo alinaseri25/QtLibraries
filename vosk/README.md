@@ -15,6 +15,7 @@ project (Widgets, Quick, console, Android, Windows, Linux, ...).
 | File                 | Type              | Purpose                                                              |
 |----------------------|-------------------|----------------------------------------------------------------------|
 | `voiceengine.h/.cpp` | `VoiceEngine`     | Loads a Vosk model, captures audio with `QAudioSource`, emits results |
+| `voskmodelmanager.h/.cpp` | `VoskModelManager` | Scans, selects and imports Vosk model folders/ZIP archives |
 | `grammermodel.h/.cpp`| `GrammerModel`    | `QAbstractListModel` word/phrase dictionary for QML and C++          |
 | `README.md`          | documentation     | This file                                                            |
 
@@ -96,6 +97,23 @@ On Linux/Windows the native library must be next to the executable at runtime
 The `QMLVosk` sample keeps the native libraries in `exLibes/voskLinux`,
 `exLibes/voskWin`, `exLibes/voskAndroid` and the shared sources in
 `QtLibraries/vosk`; see its `CMakeLists.txt` for a full working example.
+
+---
+
+## `VoskModelManager`
+
+Scans a writable model directory plus bundled model locations, persists the
+selected model, and imports new models from ZIP archives or folders on a
+background thread. It needs `Qt6::CorePrivate` because ZIP extraction uses
+`QZipReader`.
+
+```cpp
+auto *models = new VoskModelManager(this);
+connect(models, &VoskModelManager::selectedModelChanged, this, [=]() {
+    engine->initialize(models->selectedModel());
+});
+models->importModel("/path/to/vosk-model-small-fa-0.5.zip");
+```
 
 ---
 
