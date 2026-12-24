@@ -4,11 +4,16 @@
 #include <QObject>
 
 /*!
- * \brief Controls the Android media output stream.
+ * \brief Controls the system media output volume and mute state.
  * \details
- * Volume and mute operations are forwarded to the Kotlin bridge
- * `ir.feyzi.localServer.AudioControlBridge`. On non-Android platforms the
- * operations report failure because there is no equivalent system stream.
+ * Each platform uses its native audio stack:
+ * - Android: the Kotlin bridge `ir.feyzi.localServer.AudioControlBridge`.
+ * - Windows: the Core Audio `IAudioEndpointVolume` API of the default render
+ *   endpoint.
+ * - Linux: PulseAudio/PipeWire (`pactl`), then PipeWire (`wpctl`), then ALSA
+ *   (`amixer`), whichever is available and running.
+ *
+ * Operations report failure when no supported backend is available.
  */
 class AudioControl : public QObject
 {
@@ -20,22 +25,22 @@ public:
     /*! \brief Returns true when system output volume control is supported. */
     static bool isSupported();
 
-    /*! \brief Raises the media stream volume by one step. */
+    /*! \brief Raises the output volume by one step. */
     Q_INVOKABLE bool increaseVolume();
 
-    /*! \brief Lowers the media stream volume by one step. */
+    /*! \brief Lowers the output volume by one step. */
     Q_INVOKABLE bool decreaseVolume();
 
-    /*! \brief Mutes or unmutes the media stream. */
+    /*! \brief Mutes or unmutes the output. */
     Q_INVOKABLE bool setMuted(bool muted);
 
-    /*! \brief Toggles the media stream mute state. */
+    /*! \brief Toggles the output mute state. */
     Q_INVOKABLE bool toggleMute();
 
-    /*! \brief Returns the current media stream volume index. */
+    /*! \brief Returns the current output volume as a percentage (0-100), or -1. */
     Q_INVOKABLE int currentVolume() const;
 
-    /*! \brief Returns true when the media stream is muted. */
+    /*! \brief Returns true when the output is muted. */
     Q_INVOKABLE bool isMuted() const;
 };
 
